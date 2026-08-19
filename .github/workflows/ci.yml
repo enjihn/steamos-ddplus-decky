@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  decky-plugin:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: decky-plugin
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: decky-plugin/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Test and build frontend
+        run: pnpm test
+      - name: Compile Python backend
+        run: python3 -m compileall -q main.py py_modules scripts tests
+
+  source-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+      - name: Validate source patch contracts
+        run: |
+          python3 ffmpeg-private/tests/test_patch_contract.py
+          python3 tests/test_pcm_eac3_c_contract.py

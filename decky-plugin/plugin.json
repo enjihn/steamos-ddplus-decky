@@ -1,0 +1,11 @@
+{
+  "name": "SteamOS DD+",
+  "author": "Eric",
+  "flags": ["_root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["audio", "hdmi", "dolby-digital-plus", "earc"],
+    "description": "Adds optional DD+ 5.1 and 7.1 HDMI profiles without replacing SteamOS audio files.",
+    "image": "https://opengraph.githubassets.com/1/enjihn/steamos-ddplus-decky"
+  }
+}
