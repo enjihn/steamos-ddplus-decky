@@ -1,0 +1,27 @@
+FROM --platform=linux/amd64 docker.io/library/archlinux:base-devel-20260719.0.558177@sha256:bf0af8920a0e70715207d9c4f463ebac321db72748db2b8a391b639696965d87 AS current-keyring
+
+FROM --platform=linux/amd64 docker.io/library/archlinux:base-devel-20250629.0.373469@sha256:f2d006725e76c1bda4bf675b9ae18013ef016436a803205c5ec12e9a7d7ce919
+
+COPY --from=current-keyring /usr/share/pacman/keyrings/ /usr/share/pacman/keyrings/
+COPY mirrorlist /etc/pacman.d/mirrorlist
+
+RUN pacman-key --init \
+    && pacman-key --populate archlinux \
+    && pacman -Syy --noconfirm --quiet \
+    && pacman -S --needed --noconfirm --quiet --noprogressbar \
+        alsa-lib \
+        curl \
+        ffmpeg \
+        git \
+        nasm \
+        patchelf \
+        python \
+        pkgconf
+
+RUN pacman -U --noconfirm --noprogressbar \
+        'https://archive.archlinux.org/packages/f/ffmpeg/ffmpeg-2%3A7.1.1-5-x86_64.pkg.tar.zst' \
+    && test "$(pacman -Q alsa-lib)" = "alsa-lib 1.2.14-1" \
+    && test "$(pacman -Q ffmpeg)" = "ffmpeg 2:7.1.1-5" \
+    && pacman -Scc --noconfirm >/dev/null
+
+WORKDIR /work

@@ -1,0 +1,43 @@
+# Candidate combined DD+ 5.1/DD+ 7.1 rule.  Activation replaces the old
+# project-owned fragment atomically; it must never coexist as a competing
+# device.profile-set assignment.  Dormant staging does not install this file.
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        device.name = "alsa_card.pci-0000_03_00.1"
+      }
+    ]
+    actions = {
+      update-props = {
+        device.profile-set = "@PROFILE_SET_PATH@"
+      }
+    }
+  }
+  {
+    matches = [
+      {
+        node.name = "alsa_output.pci-0000_03_00.1.hdmi-eac3-surround"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.start-delay = 1536
+        api.alsa.headroom = 2048
+      }
+    }
+  }
+  {
+    matches = [
+      {
+        node.name = "alsa_output.pci-0000_03_00.1.hdmi-eac3-surround71"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.start-delay = 1536
+        api.alsa.headroom = 2048
+      }
+    }
+  }
+]

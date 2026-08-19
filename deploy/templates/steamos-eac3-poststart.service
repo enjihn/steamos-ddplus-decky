@@ -1,0 +1,8 @@
+[Unit]
+Description=SteamOS E-AC-3 missing-sink recovery
+After=wireplumber.service pipewire.service pipewire-pulse.service
+
+[Service]
+Type=oneshot
+ExecStart=-%h/.local/libexec/steamos-eac3/persistence-guard --post-wireplumber
+TimeoutStartSec=15s

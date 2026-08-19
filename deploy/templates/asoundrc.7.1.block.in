@@ -1,0 +1,51 @@
+# BEGIN steamos-eac3-7.1 managed block v1
+# Candidate block. Activation tooling must append it without changing the
+# existing steamos-eac3 5.1 managed block.
+pcm_type.steamos_eac3_7_1_impl {
+	lib "@PLUGIN_PATH@"
+	open "_snd_pcm_steamos_eac3_7_1_open"
+}
+
+pcm.steamos_eac3_7_1 {
+	@args [ CARD DEVICE SLAVE RATE BASE_BITRATE DEPENDENT_BITRATE CHANNELS ]
+	@args.CARD {
+		type integer
+		default 0
+	}
+	@args.DEVICE {
+		type integer
+		default 3
+	}
+	@args.SLAVE {
+		type string
+	}
+	@args.RATE {
+		type integer
+		default 48000
+	}
+	@args.BASE_BITRATE {
+		type integer
+		default 768
+	}
+	@args.DEPENDENT_BITRATE {
+		type integer
+		default 512
+	}
+	@args.CHANNELS {
+		type integer
+		default 8
+	}
+	type steamos_eac3_7_1_impl
+	card $CARD
+	device $DEVICE
+	slavepcm $SLAVE
+	rate $RATE
+	base_bitrate $BASE_BITRATE
+	dependent_bitrate $DEPENDENT_BITRATE
+	channels $CHANNELS
+	hint {
+		show false
+		description "Private paired-substream E-AC-3 7.1 encoder"
+	}
+}
+# END steamos-eac3-7.1 managed block v1

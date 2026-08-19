@@ -1,0 +1,71 @@
+From: Eric
+Date: 2026-08-01
+Subject: [PATCH] build: isolate private FFmpeg symbol-version namespaces
+License: LGPL-2.1-or-later
+
+Local modifications are documented and distributed under the same
+LGPL-2.1-or-later terms as the modified FFmpeg files.
+---
+diff --git a/libavcodec/libavcodec.v b/libavcodec/libavcodec.v
+--- a/libavcodec/libavcodec.v
++++ b/libavcodec/libavcodec.v
+@@ -1,4 +1,4 @@
+-LIBAVCODEC_MAJOR {
++LIBAVCODEC_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         av_*;
+         avcodec_*;
+diff --git a/libavdevice/libavdevice.v b/libavdevice/libavdevice.v
+--- a/libavdevice/libavdevice.v
++++ b/libavdevice/libavdevice.v
+@@ -1,4 +1,4 @@
+-LIBAVDEVICE_MAJOR {
++LIBAVDEVICE_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         avdevice_*;
+         av_*;
+diff --git a/libavfilter/libavfilter.v b/libavfilter/libavfilter.v
+--- a/libavfilter/libavfilter.v
++++ b/libavfilter/libavfilter.v
+@@ -1,4 +1,4 @@
+-LIBAVFILTER_MAJOR {
++LIBAVFILTER_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         avfilter_*;
+         av_*;
+diff --git a/libavformat/libavformat.v b/libavformat/libavformat.v
+--- a/libavformat/libavformat.v
++++ b/libavformat/libavformat.v
+@@ -1,4 +1,4 @@
+-LIBAVFORMAT_MAJOR {
++LIBAVFORMAT_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         av*;
+     local:
+diff --git a/libavutil/libavutil.v b/libavutil/libavutil.v
+--- a/libavutil/libavutil.v
++++ b/libavutil/libavutil.v
+@@ -1,4 +1,4 @@
+-LIBAVUTIL_MAJOR {
++LIBAVUTIL_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         av*;
+     local:
+diff --git a/libswresample/libswresample.v b/libswresample/libswresample.v
+--- a/libswresample/libswresample.v
++++ b/libswresample/libswresample.v
+@@ -1,4 +1,4 @@
+-LIBSWRESAMPLE_MAJOR {
++LIBSWRESAMPLE_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         swr_*;
+         swresample_*;
+diff --git a/libswscale/libswscale.v b/libswscale/libswscale.v
+--- a/libswscale/libswscale.v
++++ b/libswscale/libswscale.v
+@@ -1,4 +1,4 @@
+-LIBSWSCALE_MAJOR {
++LIBSWSCALE_STEAMOS_EAC3_7_1_MAJOR {
+     global:
+         swscale_*;
+         sws_*;

@@ -1,0 +1,436 @@
+From 92cf6e8cf4a00ae9c63ab13a05f773c1a71611c7 Mon Sep 17 00:00:00 2001
+From: Nomis101 <Nomis101@web.de>
+Date: Fri, 6 Feb 2026 23:28:33 +0100
+Subject: [PATCH] avcodec/eac3enc: add dependent substream encoding for
+ multichannel layouts
+
+avcodec/eac3enc: add support for encoding dependent substreams
+
+avcodec/eac3enc: add dependent substream encoding for multichannel layouts
+
+avcodec/eac3enc: add dependent substream encoding for multichannel layouts
+
+Fix comments
+
+Small fixes and improvements
+
+Try to fix fate test
+
+Remove files from the framecrc approach
+
+Fix channel layout and fate
+
+Fix A/52:2018
+---
+ doc/encoders.texi    |  45 ++++++++++++++
+ libavcodec/ac3enc.c  | 142 +++++++++++++++++++++++++++++++++++++++++++
+ libavcodec/ac3enc.h  |  17 ++++++
+ libavcodec/eac3enc.c |  62 +++++++++++++------
+ tests/fate/ac3.mak   |   8 +++
+ 5 files changed, 254 insertions(+), 20 deletions(-)
+
+diff --git a/doc/encoders.texi b/doc/encoders.texi
+index 605638e040..7c505d23b7 100644
+--- a/doc/encoders.texi
++++ b/doc/encoders.texi
+@@ -518,6 +518,51 @@ Selected by Encoder (default)
+ 
+ @end table
+ 
++@subsection E-AC-3 Dependent-Substream Encoding
++
++E-AC-3 programs with more than 5.1 channels are carried as a 5.1 independent
++substream plus one or more dependent substreams whose channels replace
++channels of the 5.1 downmix on capable decoders (A/52:2018 Annex E.3.8.2).
++This encoder can emit a single dependent substream; producing the matching
++5.1 downmix for the independent substream, and interleaving the resulting
++frames in the spec-mandated order, are the user's responsibility.
++
++@table @option
++
++@item -dependent_substream @var{boolean}
++E-AC-3 only. When set, the encoder emits a standalone dependent substream
++frame (@code{strmtyp} = 1) carrying the input channels instead of a normal
++independent frame. The input must have 1 to 5 channels and no LFE
++(A/52:2018 Annex E.1.2.2.2). Disabled by default.
++
++@item -dep_chanmap @var{number}
++E-AC-3 only. The 16-bit @code{chanloc} field written into the dependent
++substream (A/52:2018 Annex E.1.3.1.8), telling a capable decoder which
++channels of the matching independent substream's 5.1 downmix the dependent
++channels replace. The default of @code{-1} asks the encoder to derive the
++value from the input @code{AVChannelLayout}; pass an explicit hex value
++(for example @code{0x0200} for the Lrs/Rrs pair) when the layout is
++ambiguous, for example plain stereo.
++
++A typical >5.1 workflow:
++@example
++# 1. Produce a 5.1 downmix and encode it as the independent substream.
++ffmpeg -i input.wav -af "pan=5.1|FL=FL|FR=FR|FC=FC|LFE=LFE|SL=SL+0.707*BL|SR=SR+0.707*BR" \
++       -c:a eac3 indep.eac3
++
++# 2. Extract the replacement channels (e.g. the original back surrounds for 7.1)
++#    and encode them as a dependent substream.
++ffmpeg -i input.wav -af "pan=stereo|c0=BL|c1=BR" \
++       -c:a eac3 -dependent_substream 1 -dep_chanmap 0x0200 dep.eac3
++
++# 3. Interleave the independent and dependent frames in
++#    [indep0][dep0][indep1][dep1]... order. A bsf/muxer for this step is
++#    not provided by this encoder; the simple byte concatenation
++#    "cat indep.eac3 dep.eac3" is NOT correct.
++@end example
++
++@end table
++
+ @anchor{flac}
+ @section flac
+ 
+diff --git a/libavcodec/ac3enc.c b/libavcodec/ac3enc.c
+index 5a1a3ab63a..ebd632d506 100644
+--- a/libavcodec/ac3enc.c
++++ b/libavcodec/ac3enc.c
+@@ -124,6 +124,12 @@ const AVOption ff_ac3_enc_options[] = {
+     {"auto", "Selected by the Encoder", 0, AV_OPT_TYPE_CONST, {.i64 = AC3ENC_OPT_AUTO }, INT_MIN, INT_MAX, AC3ENC_PARAM, .unit = "channel_coupling"},
+ {"cpl_start_band", "Coupling Start Band", OFFSET(cpl_start), AV_OPT_TYPE_INT, {.i64 = AC3ENC_OPT_AUTO }, AC3ENC_OPT_AUTO, 15, AC3ENC_PARAM, .unit = "cpl_start_band"},
+     {"auto", "Selected by the Encoder", 0, AV_OPT_TYPE_CONST, {.i64 = AC3ENC_OPT_AUTO }, INT_MIN, INT_MAX, AC3ENC_PARAM, .unit = "cpl_start_band"},
++/* E-AC-3 dependent-substream encoding (rejected for AC-3 at init time).
++ * See A/52:2018 Annex E.1.3.1.4 / E.1.3.1.8 and doc/encoders.texi. */
++{"dependent_substream", "Emit a dependent substream instead of an independent one (E-AC-3 only)",
++    OFFSET(dependent_substream), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AC3ENC_PARAM},
++{"dep_chanmap", "16-bit chanloc field for the dependent substream (-1 = derive from channel layout)",
++    OFFSET(dep_chanmap), AV_OPT_TYPE_INT, {.i64 = -1}, -1, 0xFFFF, AC3ENC_PARAM},
+ {NULL}
+ };
+ 
+@@ -2012,6 +2018,7 @@ int ff_ac3_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
+     ret = ff_get_encode_buffer(avctx, avpkt, s->frame_size, 0);
+     if (ret < 0)
+         return ret;
++
+     ac3_output_frame(s, avpkt->data);
+ 
+     if (frame->pts != AV_NOPTS_VALUE)
+@@ -2175,6 +2182,91 @@ av_cold int ff_ac3_encode_close(AVCodecContext *avctx)
+     return 0;
+ }
+ 
++/**
++ * E-AC-3 dependent substream channel-map table (A/52:2018 Annex E.1.3.1.8).
++ *
++ * Maps an FFmpeg channel mask to the position of its bit in the 16-bit
++ * dependent-substream chanloc field. Bit 15 is the MSB written first by
++ * put_bits(); chanloc bit 0 (LFE2) is at bit position 1 of the put_bits
++ * value, bit 1 (Vhc/Tfc) at position 2, etc.
++ *
++ * Used by the E-AC-3 encoder's dependent-substream mode to auto-derive
++ * dep_chanmap from the input AVChannelLayout when the user has not
++ * specified one explicitly.
++ */
++static const struct {
++    uint64_t av_mask;    ///< FFmpeg channel mask
++    int map_bit;         ///< chanloc bit position (0..15, MSB-first into put_bits)
++    int num_channels;    ///< number of channels this entry represents
++} eac3_dep_channel_map[] = {
++    { AV_CH_FRONT_LEFT_OF_CENTER | AV_CH_FRONT_RIGHT_OF_CENTER, 5, 2 },
++    { AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT,                       6, 2 },
++    { AV_CH_BACK_CENTER,                                        7, 1 },
++    { AV_CH_TOP_CENTER,                                         8, 1 },
++    { AV_CH_SURROUND_DIRECT_LEFT | AV_CH_SURROUND_DIRECT_RIGHT, 9, 2 },
++    { AV_CH_WIDE_LEFT | AV_CH_WIDE_RIGHT,                      10, 2 },
++    { AV_CH_TOP_FRONT_LEFT | AV_CH_TOP_FRONT_RIGHT,            11, 2 },
++    { AV_CH_TOP_FRONT_CENTER,                                  12, 1 },
++    { AV_CH_TOP_BACK_LEFT | AV_CH_TOP_BACK_RIGHT,              13, 2 },
++    { AV_CH_LOW_FREQUENCY_2,                                   14, 1 },
++    { 0, 0, 0 } /* terminator */
++};
++
++/**
++ * Count the number of audio channels described by a chanloc value, summing
++ * the per-entry channel counts of eac3_dep_channel_map[]. Returns -1 if the
++ * chanloc references any bit not covered by the table.
++ */
++static int eac3_chanmap_count_channels(uint16_t chanmap)
++{
++    uint16_t remaining = chanmap;
++    int n = 0;
++
++    for (int i = 0; eac3_dep_channel_map[i].av_mask; i++) {
++        uint16_t bit = 1 << (15 - eac3_dep_channel_map[i].map_bit);
++        if (chanmap & bit) {
++            n         += eac3_dep_channel_map[i].num_channels;
++            remaining &= ~bit;
++        }
++    }
++    return remaining ? -1 : n;
++}
++
++/**
++ * Derive the dependent-substream chanloc field from an AVChannelLayout by
++ * matching each entry of eac3_dep_channel_map[] against the layout's mask.
++ *
++ * Returns the 16-bit chanloc value on success, or a negative AVERROR if the
++ * layout contains channels that do not correspond to any chanloc bit. The
++ * mapped channel count is written to *nb_mapped so the caller can detect
++ * leftover channels.
++ */
++static int eac3_derive_dep_chanmap(const AVChannelLayout *layout, int *nb_mapped)
++{
++    uint64_t mask;
++    int chanmap = 0;
++    int n = 0;
++
++    *nb_mapped = 0;
++
++    if (layout->order != AV_CHANNEL_ORDER_NATIVE)
++        return AVERROR(EINVAL);
++
++    mask = layout->u.mask;
++    for (int i = 0; eac3_dep_channel_map[i].av_mask; i++) {
++        uint64_t entry = eac3_dep_channel_map[i].av_mask;
++        if ((mask & entry) == entry) {
++            chanmap |= 1 << (15 - eac3_dep_channel_map[i].map_bit);
++            n       += eac3_dep_channel_map[i].num_channels;
++            mask    &= ~entry;
++        }
++    }
++    if (mask)
++        return AVERROR(EINVAL);
++
++    *nb_mapped = n;
++    return chanmap;
++}
+ 
+ /*
+  * Set channel information during initialization.
+@@ -2326,6 +2418,56 @@ static av_cold int validate_options(AC3EncodeContext *s)
+     s->cpl_enabled = s->options.channel_coupling &&
+                      s->channel_mode >= AC3_CHMODE_STEREO;
+ 
++    /* dependent-substream mode validation (A/52:2018 Annex E.1.3.1.4/8) */
++    if (s->options.dependent_substream) {
++        if (!s->eac3) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "dependent_substream is only supported for E-AC-3\n");
++            return AVERROR(EINVAL);
++        }
++        if (s->lfe_on) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "dependent_substream cannot contain an LFE channel "
++                   "(A/52:2018 Annex E.1.2.2.2)\n");
++            return AVERROR(EINVAL);
++        }
++        if (s->channels > 5) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "dependent_substream supports at most 5 channels\n");
++            return AVERROR(EINVAL);
++        }
++
++        if (s->options.dep_chanmap < 0) {
++            int nb_mapped;
++            int chanmap = eac3_derive_dep_chanmap(&avctx->ch_layout, &nb_mapped);
++            if (chanmap < 0 || nb_mapped != s->channels) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "cannot derive dep_chanmap from the input channel "
++                       "layout; please set -dep_chanmap explicitly (see "
++                       "A/52:2018 Annex E.1.3.1.8)\n");
++                return AVERROR(EINVAL);
++            }
++            s->dependent_channel_map = chanmap;
++        } else {
++            int nb_mapped = eac3_chanmap_count_channels(s->options.dep_chanmap);
++            if (nb_mapped < 0) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "dep_chanmap 0x%04x sets bits that are not supported "
++                       "by this encoder\n", s->options.dep_chanmap);
++                return AVERROR(EINVAL);
++            }
++            if (nb_mapped != s->channels) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "dep_chanmap 0x%04x describes %d channel(s) but the "
++                       "input has %d channel(s); they must match "
++                       "(A/52:2018 Annex E.1.3.1.8)\n",
++                       s->options.dep_chanmap, nb_mapped, s->channels);
++                return AVERROR(EINVAL);
++            }
++            s->dependent_channel_map = s->options.dep_chanmap;
++        }
++    }
++
+     return 0;
+ }
+ 
+diff --git a/libavcodec/ac3enc.h b/libavcodec/ac3enc.h
+index 5e98ad188b..f3e169584e 100644
+--- a/libavcodec/ac3enc.h
++++ b/libavcodec/ac3enc.h
+@@ -120,6 +120,16 @@ typedef struct AC3EncOptions {
+     int stereo_rematrixing;
+     int channel_coupling;
+     int cpl_start;
++
++    /* E-AC-3 only: dependent-substream encoding (A/52:2018 Annex E.1.3.1.4).
++     * When dependent_substream is set, the encoder emits a standalone
++     * dependent substream frame instead of an independent one. dep_chanmap
++     * is the 16-bit chanloc field (A/52:2018 Annex E.1.3.1.8) telling the
++     * decoder which channels of the matching independent substream's 5.1
++     * downmix the dependent channels replace; -1 means derive from the
++     * input AVChannelLayout. */
++    int dependent_substream;
++    int dep_chanmap;
+ } AC3EncOptions;
+ 
+ /**
+@@ -266,6 +276,13 @@ typedef struct AC3EncodeContext {
+         DECLARE_ALIGNED(32, float,   windowed_samples_float)[AC3_WINDOW_SIZE];
+         DECLARE_ALIGNED(32, int32_t, windowed_samples_fixed)[AC3_WINDOW_SIZE];
+     };
++
++    /* E-AC-3 dependent-substream mode (A/52:2018 Annex E.1.3.1.4).
++     * Active when options.dependent_substream is set. The encoder then emits
++     * a single dependent substream frame (frame_type=1) containing the input
++     * channels; the 16-bit chanloc field tells the decoder which channels of
++     * the matching 5.1 independent substream they replace. */
++    uint16_t dependent_channel_map;          ///< chanloc value to emit (raw 16-bit field)
+ } AC3EncodeContext;
+ 
+ extern const AVChannelLayout ff_ac3_ch_layouts[19];
+diff --git a/libavcodec/eac3enc.c b/libavcodec/eac3enc.c
+index 10b1ab337c..44fbf9ebf0 100644
+--- a/libavcodec/eac3enc.c
++++ b/libavcodec/eac3enc.c
+@@ -127,20 +127,31 @@ void ff_eac3_set_cpl_states(AC3EncodeContext *s)
+     }
+ }
+ 
++
+ /**
+- * Write the E-AC-3 frame header to the output bitstream.
++ * Write the E-AC-3 frame header (BSI + frame header) to the output bitstream.
++ *
++ * Handles both independent (strmtyp=0) and dependent (strmtyp=1) substreams.
++ * Differences between the two are spelled out in A/52:2018 Annex E.1.2.2:
++ *   - dependent substreams carry chanmape/chanmap (E.1.3.1.8)
++ *   - independent substreams may carry convsync; dependents do not
++ *   - mixing/info metadata belong in the independent substream of a program
++ *     and must be absent (mixmdate=0, infomdate=0) in the dependent (E.3.8.1)
++ *   - compre must be 1 in the last dependent substream (E.3.8.5); since this
++ *     encoder emits a single dependent, it is by definition the last one.
+  */
+ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+ {
+     int blk, ch;
+     AC3EncOptions *opt = &s->options;
++    int dep = opt->dependent_substream;
+ 
+     put_bits_assume_flushed(pb);
+ 
+     put_bits(pb, 16, 0x0b77);                   /* sync word */
+ 
+     /* BSI header */
+-    put_bits(pb,  2, 0);                        /* stream type = independent */
++    put_bits(pb,  2, dep ? 1 : 0);              /* strmtyp: 0=indep, 1=dep */
+     put_bits(pb,  3, 0);                        /* substream id = 0 */
+     put_bits(pb, 11, (s->frame_size / 2) - 1);  /* frame size */
+     put_bits(pb, 2, s->bit_alloc.sr_code);      /* sample rate code */
+@@ -149,10 +160,17 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+     put_bits(pb, 1, s->lfe_on);                 /* LFE channel indicator */
+     put_bits(pb, 5, s->bitstream_id);           /* bitstream id (EAC3=16) */
+     put_bits(pb, 5, -opt->dialogue_level);      /* dialogue normalization level */
+-    put_bits(pb, 1, 0);                         /* no compression gain */
+-    /* mixing metadata*/
+-    put_bits(pb, 1, opt->eac3_mixing_metadata);
+-    if (opt->eac3_mixing_metadata) {
++    if (dep) {
++        put_bits(pb, 1, 1);                     /* compre = 1 (A/52:2018 E.3.8.5) */
++        put_bits(pb, 8, 0);                     /* compr = 0 (no gain change) */
++        put_bits(pb, 1, 1);                     /* chanmape = 1 */
++        put_bits(pb, 16, s->dependent_channel_map);
++    } else {
++        put_bits(pb, 1, 0);                     /* no compression gain */
++    }
++    /* mixing metadata (forced off in dependent substreams; A/52:2018 E.3.8.1) */
++    put_bits(pb, 1, !dep && opt->eac3_mixing_metadata);
++    if (!dep && opt->eac3_mixing_metadata) {
+         if (s->channel_mode > AC3_CHMODE_STEREO)
+             put_bits(pb, 2, opt->preferred_stereo_downmix);
+         if (s->has_center) {
+@@ -172,9 +190,9 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+             put_bits(pb, 1, 0);                 /* no pan info */
+         put_bits(pb, 1, 0);                     /* no frame mix config info */
+     }
+-    /* info metadata*/
+-    put_bits(pb, 1, opt->eac3_info_metadata);
+-    if (opt->eac3_info_metadata) {
++    /* info metadata (forced off in dependent substreams; A/52:2018 E.3.8.1) */
++    put_bits(pb, 1, !dep && opt->eac3_info_metadata);
++    if (!dep && opt->eac3_info_metadata) {
+         put_bits(pb, 3, s->bitstream_mode);
+         put_bits(pb, 1, opt->copyright);
+         put_bits(pb, 1, opt->original);
+@@ -192,7 +210,8 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+         }
+         put_bits(pb, 1, 0);
+     }
+-    if (s->num_blocks != 6)
++    /* convsync is present only in independent substreams with num_blocks != 6 */
++    if (!dep && s->num_blocks != 6)
+         put_bits(pb, 1, !(s->avctx->frame_num % 6)); /* converter sync flag */
+     put_bits(pb, 1, 0);                         /* no additional bit stream info */
+ 
+@@ -201,7 +220,7 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+         put_bits(pb, 1, !s->use_frame_exp_strategy); /* exponent strategy syntax */
+         put_bits(pb, 1, 0);                     /* aht enabled = no */
+     }
+-    put_bits(pb, 2, 0);                         /* snr offset strategy = 1 */
++    put_bits(pb, 2, 0);                         /* snr offset strategy = per-frame */
+     put_bits(pb, 1, 0);                         /* transient pre-noise processing enabled = no */
+     put_bits(pb, 1, 0);                         /* block switch syntax enabled = no */
+     put_bits(pb, 1, 0);                         /* dither flag syntax enabled = no */
+@@ -233,15 +252,18 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+         for (blk = 0; blk < s->num_blocks; blk++)
+             put_bits(pb, 1, s->exp_strategy[s->lfe_channel][blk]);
+     }
+-    /* E-AC-3 to AC-3 converter exponent strategy (not optional when num blocks == 6) */
+-    if (s->num_blocks != 6) {
+-        put_bits(pb, 1, 0);
+-    } else {
+-        for (ch = 1; ch <= s->fbw_channels; ch++) {
+-            if (s->use_frame_exp_strategy)
+-                put_bits(pb, 5, s->frame_exp_strategy[ch]);
+-            else
+-                put_bits(pb, 5, 0);
++    /* E-AC-3 to AC-3 converter exponent strategy (A/52:2018 E.1.3.1):
++     * present only in independent substreams (strmtyp == 0). */
++    if (!dep) {
++        if (s->num_blocks != 6) {
++            put_bits(pb, 1, 0);
++        } else {
++            for (ch = 1; ch <= s->fbw_channels; ch++) {
++                if (s->use_frame_exp_strategy)
++                    put_bits(pb, 5, s->frame_exp_strategy[ch]);
++                else
++                    put_bits(pb, 5, 0);
++            }
+         }
+     }
+     /* snr offsets */
+diff --git a/tests/fate/ac3.mak b/tests/fate/ac3.mak
+index 9f655c3ff4..8659b2aaaf 100644
+--- a/tests/fate/ac3.mak
++++ b/tests/fate/ac3.mak
+@@ -105,4 +105,12 @@ fate-eac3-core-bsf: REF = b704bf851e99b7442e9bed368b60e6ca
+ 
+ FATE_SAMPLES_AVCONV += $(FATE_AC3-yes) $(FATE_EAC3-yes)
+ 
++# Note: the dependent-substream E-AC-3 encoder mode (-dependent_substream 1)
++# has no FATE coverage yet. A standalone dependent frame cannot round-trip
++# through the decoder (it has to be paired with a matching independent
++# substream, which is the user's responsibility per A/52:2018 E.3.8.2), and
++# the float encoder is not byte-exact across platforms so a raw md5 check
++# would be unreliable. A future patch can add a test once an interleaving
++# helper / bsf is available.
++
+ fate-ac3: $(FATE_AC3-yes) $(FATE_EAC3-yes)
+-- 
+2.52.0
+

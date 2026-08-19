@@ -1,0 +1,22 @@
+# Reproducible upstream source identities for the DD+ component.
+
+[alsa-plugins]
+url = https://github.com/alsa-project/alsa-plugins.git
+tag = v1.2.12
+commit = 52574cb5ccbb8b546df2759e4b341a20332269b6
+source = a52/pcm_a52.c
+license = LGPL-2.1-or-later
+
+[ffmpeg]
+url = https://github.com/FFmpeg/FFmpeg.git
+tag = n7.1.1
+commit = db69d06eeeab4f46da15030a80d539efb4503ca8
+reference = libavformat/spdifenc.c
+license = LGPL-2.1-or-later
+
+[target-abi]
+alsa-lib = 1.2.14-1
+alsa-plugins = 1:1.2.12-4
+ffmpeg = 2:7.1.1-5
+pipewire = 1:1.6.4-1.10
+wireplumber = 0.5.14-1.6

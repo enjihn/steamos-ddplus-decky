@@ -1,0 +1,8 @@
+[Unit]
+Description=SteamOS E-AC-3 compatibility preflight
+Before=wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=-%h/.local/libexec/steamos-eac3/persistence-guard --pre-wireplumber
+TimeoutStartSec=5s

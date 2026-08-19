@@ -1,0 +1,45 @@
+# BEGIN steamos-eac3 managed block v1
+# Managed by steamos-eac3. Edit the source template, not this block.
+pcm_type.steamos_eac3_impl {
+	lib "@PLUGIN_PATH@"
+	open "_snd_pcm_steamos_eac3_open"
+}
+
+pcm.steamos_eac3 {
+	@args [ CARD DEVICE SLAVE RATE BITRATE CHANNELS ]
+	@args.CARD {
+		type integer
+		default 0
+	}
+	@args.DEVICE {
+		type integer
+		default 3
+	}
+	@args.SLAVE {
+		type string
+	}
+	@args.RATE {
+		type integer
+		default 48000
+	}
+	@args.BITRATE {
+		type integer
+		default 768
+	}
+	@args.CHANNELS {
+		type integer
+		default 6
+	}
+	type steamos_eac3_impl
+	card $CARD
+	device $DEVICE
+	slavepcm $SLAVE
+	rate $RATE
+	bitrate $BITRATE
+	channels $CHANNELS
+	hint {
+		show false
+		description "Private E-AC-3 encoder used by the SteamOS HDMI profile"
+	}
+}
+# END steamos-eac3 managed block v1

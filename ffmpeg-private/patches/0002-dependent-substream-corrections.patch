@@ -1,0 +1,168 @@
+From: Eric
+Date: 2026-08-01
+Subject: [PATCH] avcodec/eac3enc: correct dependent-substream bit accounting
+License: LGPL-2.1-or-later
+
+Local modifications are documented and distributed under the same
+LGPL-2.1-or-later terms as the modified FFmpeg files.
+---
+diff --git a/doc/encoders.texi b/doc/encoders.texi
+index 7c505d23b7..443f8102da 100644
+--- a/doc/encoders.texi
++++ b/doc/encoders.texi
+@@ -541,8 +541,8 @@ substream (A/52:2018 Annex E.1.3.1.8), telling a capable decoder which
+ channels of the matching independent substream's 5.1 downmix the dependent
+ channels replace. The default of @code{-1} asks the encoder to derive the
+ value from the input @code{AVChannelLayout}; pass an explicit hex value
+-(for example @code{0x0200} for the Lrs/Rrs pair) when the layout is
+-ambiguous, for example plain stereo.
++(for example @code{0x1A00} for Ls/Rs plus Lrs/Rrs) when the coded channel
++layout does not describe the output locations by itself.
+ 
+ A typical >5.1 workflow:
+ @example
+@@ -550,10 +550,10 @@ A typical >5.1 workflow:
+ ffmpeg -i input.wav -af "pan=5.1|FL=FL|FR=FR|FC=FC|LFE=LFE|SL=SL+0.707*BL|SR=SR+0.707*BR" \
+        -c:a eac3 indep.eac3
+ 
+-# 2. Extract the replacement channels (e.g. the original back surrounds for 7.1)
+-#    and encode them as a dependent substream.
+-ffmpeg -i input.wav -af "pan=stereo|c0=BL|c1=BR" \
+-       -c:a eac3 -dependent_substream 1 -dep_chanmap 0x0200 dep.eac3
++# 2. Feed the original Ls, Rs, Lrs and Rrs samples to a 2F2R encoder input
++#    in that order, then identify their output locations in chanmap.
++ffmpeg -f f32le -ar 48000 -ch_layout quad -i dep.f32 \
++       -c:a eac3 -dependent_substream 1 -dep_chanmap 0x1A00 dep.eac3
+ 
+ # 3. Interleave the independent and dependent frames in
+ #    [indep0][dep0][indep1][dep1]... order. A bsf/muxer for this step is
+diff --git a/libavcodec/ac3enc.c b/libavcodec/ac3enc.c
+index ebd632d506..b2d46b9d46 100644
+--- a/libavcodec/ac3enc.c
++++ b/libavcodec/ac3enc.c
+@@ -976,11 +976,15 @@ static void count_frame_bits_fixed(AC3EncodeContext *s)
+     frame_bits = 16; /* sync info */
+     if (s->eac3) {
+         /* bitstream info header */
+-        frame_bits += 35;
++        frame_bits += 34; /* through dialnorm */
++        if (s->options.dependent_substream)
++            frame_bits += 1 + 8 + 1 + 16; /* compre/compr + chanmape/chanmap */
++        else
++            frame_bits++; /* compre */
+         frame_bits += 1 + 1;
+-        if (s->num_blocks != 0x6)
++        if (!s->options.dependent_substream && s->num_blocks != 6)
+             frame_bits++;
+-        frame_bits++;
++        frame_bits++; /* addbsie */
+         /* audio frame header */
+         if (s->num_blocks == 6)
+             frame_bits += 2;
+@@ -992,11 +996,13 @@ static void count_frame_bits_fixed(AC3EncodeContext *s)
+             frame_bits += s->num_blocks * 2 * s->fbw_channels;
+         if (s->lfe_on)
+             frame_bits += s->num_blocks;
+-        /* converter exponent strategy */
+-        if (s->num_blks_code != 0x3)
+-            frame_bits++;
+-        else
+-            frame_bits += s->fbw_channels * 5;
++        /* converter exponent strategy is independent-substream syntax */
++        if (!s->options.dependent_substream) {
++            if (s->num_blocks != 6)
++                frame_bits++;
++            else
++                frame_bits += s->fbw_channels * 5;
++        }
+         /* snr offsets */
+         frame_bits += 10;
+         /* block start info */
+@@ -1040,8 +1046,9 @@ static void count_frame_bits_fixed(AC3EncodeContext *s)
+                 frame_bits += 2 + 2 + 2 + 2 + 3;
+         }
+ 
+-        /* snroffste for AC-3, convsnroffste for E-AC-3 */
+-        frame_bits++;
++        /* snroffste for AC-3, convsnroffste for independent E-AC-3 */
++        if (!s->eac3 || !s->options.dependent_substream)
++            frame_bits++;
+ 
+         if (!s->eac3) {
+             /* delta bit allocation */
+@@ -1110,7 +1117,7 @@ static void count_frame_bits(AC3EncodeContext *s)
+ 
+     /* header */
+     if (s->eac3) {
+-        if (opt->eac3_mixing_metadata) {
++        if (!opt->dependent_substream && opt->eac3_mixing_metadata) {
+             if (s->channel_mode > AC3_CHMODE_STEREO)
+                 frame_bits += 2;
+             if (s->has_center)
+@@ -1123,7 +1130,7 @@ static void count_frame_bits(AC3EncodeContext *s)
+                 frame_bits++;
+             frame_bits++;
+         }
+-        if (opt->eac3_info_metadata) {
++        if (!opt->dependent_substream && opt->eac3_info_metadata) {
+             frame_bits += 3 + 1 + 1;
+             if (s->channel_mode == AC3_CHMODE_STEREO)
+                 frame_bits += 2 + 2;
+@@ -1832,7 +1839,7 @@ static void output_audio_block(AC3EncodeContext *s, PutBitContext *pb, int blk)
+                 put_bits(pb, 3, s->fast_gain_code[ch]);
+             }
+         }
+-    } else {
++    } else if (!s->options.dependent_substream) {
+         put_bits(pb, 1, 0); /* no converter snr offset */
+     }
+ 
+@@ -2199,6 +2206,11 @@ static const struct {
+     int map_bit;         ///< chanloc bit position (0..15, MSB-first into put_bits)
+     int num_channels;    ///< number of channels this entry represents
+ } eac3_dep_channel_map[] = {
++    { AV_CH_FRONT_LEFT,                                           0, 1 },
++    { AV_CH_FRONT_CENTER,                                         1, 1 },
++    { AV_CH_FRONT_RIGHT,                                          2, 1 },
++    { AV_CH_SIDE_LEFT,                                            3, 1 },
++    { AV_CH_SIDE_RIGHT,                                           4, 1 },
+     { AV_CH_FRONT_LEFT_OF_CENTER | AV_CH_FRONT_RIGHT_OF_CENTER, 5, 2 },
+     { AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT,                       6, 2 },
+     { AV_CH_BACK_CENTER,                                        7, 1 },
+@@ -2412,6 +2424,16 @@ static av_cold int validate_options(AC3EncodeContext *s)
+     if (ret)
+         return ret;
+ 
++    if (s->options.dependent_substream &&
++        (s->options.eac3_mixing_metadata ||
++         s->options.eac3_info_metadata ||
++         s->options.allow_per_frame_metadata)) {
++        av_log(avctx, AV_LOG_ERROR,
++               "mixing, informational, and per-frame metadata are not "
++               "supported for dependent substreams\n");
++        return AVERROR(EINVAL);
++    }
++
+     s->rematrixing_enabled = s->options.stereo_rematrixing &&
+                              (s->channel_mode == AC3_CHMODE_STEREO);
+ 
+diff --git a/tests/fate/ac3.mak b/tests/fate/ac3.mak
+index 8659b2aaaf..b953a3163b 100644
+--- a/tests/fate/ac3.mak
++++ b/tests/fate/ac3.mak
+@@ -105,12 +105,8 @@ fate-eac3-core-bsf: REF = b704bf851e99b7442e9bed368b60e6ca
+ 
+ FATE_SAMPLES_AVCONV += $(FATE_AC3-yes) $(FATE_EAC3-yes)
+ 
+-# Note: the dependent-substream E-AC-3 encoder mode (-dependent_substream 1)
+-# has no FATE coverage yet. A standalone dependent frame cannot round-trip
+-# through the decoder (it has to be paired with a matching independent
+-# substream, which is the user's responsibility per A/52:2018 E.3.8.2), and
+-# the float encoder is not byte-exact across platforms so a raw md5 check
+-# would be unreliable. A future patch can add a test once an interleaving
+-# helper / bsf is available.
++# Standalone dependent frames require a matching independent substream and
++# therefore are tested by the private integration harness that applies this
++# patch, including bit-exact header and rejection tests.
+ 
+ fate-ac3: $(FATE_AC3-yes) $(FATE_EAC3-yes)

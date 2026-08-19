@@ -1,0 +1,33 @@
+# User-local, exact-card extension for the Steam Machine HDMI controller.
+# This changes only the ACP profile-set property; Valve's stock PipeWire SPA
+# modules, WirePlumber rules, CEC properties, and profile files remain active.
+
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        device.name = "alsa_card.pci-0000_03_00.1"
+      }
+    ]
+    actions = {
+      update-props = {
+        device.profile-set = "@PROFILE_SET_PATH@"
+      }
+    }
+  }
+  {
+    matches = [
+      {
+        node.name = "alsa_output.pci-0000_03_00.1.hdmi-eac3-surround"
+      }
+    ]
+    actions = {
+      update-props = {
+        # Prime one complete encoder frame before explicit start. Keep the
+        # same runtime safety lead that PipeWire hard-codes for A52/DCA PCMs.
+        api.alsa.start-delay = 1536
+        api.alsa.headroom = 2048
+      }
+    }
+  }
+]
